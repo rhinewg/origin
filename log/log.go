@@ -1,14 +1,17 @@
 package log
 
 import (
-	"github.com/duanhf2012/rotatelogs"
-	"go.uber.org/zap"
-	"go.uber.org/zap/zapcore"
-	"gopkg.in/natefinch/lumberjack.v2"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/duanhf2012/rotatelogs"
+	"go.uber.org/zap"
+	"go.uber.org/zap/zapcore"
+	"gopkg.in/natefinch/lumberjack.v2"
 )
 
 var isSetLogger bool
@@ -398,4 +401,21 @@ func Durations(key string, v []time.Duration) zap.Field {
 
 func Any(key string, value any) zap.Field {
 	return zap.Any(key, value)
+}
+
+type jsonObjectMarshaler struct {
+	obj any
+}
+
+func (j *jsonObjectMarshaler) MarshalJSON() ([]byte, error) {
+	bytes, err := json.Marshal(j.obj)
+	// bytes, err := protojson.Marshal(j.obj)
+	if err != nil {
+		return nil, fmt.Errorf("json marshaling failed: %w", err)
+	}
+	return bytes, nil
+}
+
+func ZapJsonable(key string, obj any) zap.Field {
+	return zap.Reflect(key, &jsonObjectMarshaler{obj: obj})
 }

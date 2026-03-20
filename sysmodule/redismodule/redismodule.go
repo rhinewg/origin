@@ -422,6 +422,31 @@ func (m *RedisModule) DelString(key interface{}) error {
 	return nil
 }
 
+func (m *RedisModule) ExpireKey(key interface{}, seconds int) error {
+	if seconds <= 0 {
+		return errors.New("expire seconds must be > 0")
+	}
+	conn, err := m.getConn()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	ret, err := conn.Do("EXPIRE", key, seconds)
+	if err != nil {
+		log.Errorf("ExpireKey fail, reason:%v", err)
+		return err
+	}
+	retValue, ok := ret.(int64)
+	if !ok {
+		return errors.New("Func[ExpireKey] Redis Data Error")
+	}
+	if retValue == 0 {
+		return fmt.Errorf("Func[ExpireKey] key(%v) not exists", key)
+	}
+	return nil
+}
+
 func (m *RedisModule) DelStringKeyList(keys []interface{}) (map[interface{}]bool, error) {
 	if len(keys) <= 0 {
 		err := errors.New("Func[DelMuchRedisString] Keys Is Empty")
