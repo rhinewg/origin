@@ -1174,6 +1174,72 @@ func (m *RedisModule) Keys(key string) ([]string, error) {
 	return strs, nil
 }
 
+// SAdd 向 Set 中添加一个或多个成员
+func (m *RedisModule) SAdd(key string, members ...interface{}) error {
+	conn, err := m.getConn()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	args := []interface{}{key}
+	args = append(args, members...)
+	_, err = conn.Do("SADD", args...)
+	if err != nil {
+		log.Errorf("SADD fail, key:%s, reason:%v", key, err)
+		return err
+	}
+	return nil
+}
+
+// SRem 从 Set 中移除一个或多个成员
+func (m *RedisModule) SRem(key string, members ...interface{}) error {
+	conn, err := m.getConn()
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+
+	args := []interface{}{key}
+	args = append(args, members...)
+	_, err = conn.Do("SREM", args...)
+	if err != nil {
+		log.Errorf("SREM fail, key:%s, reason:%v", key, err)
+		return err
+	}
+	return nil
+}
+
+// SMembers 获取 Set 中的所有成员
+func (m *RedisModule) SMembers(key string) ([]string, error) {
+	conn, err := m.getConn()
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+
+	ret, err := conn.Do("SMEMBERS", key)
+	if err != nil {
+		log.Errorf("SMEMBERS fail, key:%s, reason:%v", key, err)
+		return nil, err
+	}
+
+	retList, ok := ret.([]interface{})
+	if !ok {
+		return nil, errors.New("Func[SMEMBERS] Redis Data Error")
+	}
+
+	var strs []string
+	for _, val := range retList {
+		strVal, ok := val.([]byte)
+		if !ok {
+			return nil, fmt.Errorf("value not string")
+		}
+		strs = append(strs, string(strVal))
+	}
+	return strs, nil
+}
+
 func (m *RedisModule) OnRelease() {
 	if m.redisPool != nil {
 		m.redisPool.Close()
