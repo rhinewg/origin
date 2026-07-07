@@ -83,7 +83,58 @@ func (h *CallTimerHeap) PopFirst() uint64 {
 	if h.Len() == 0 {
 		return 0
 	}
-	
+
 	return heap.Pop(h).(uint64)
 }
 
+// StreamCallTimer manages sliding idle timeouts for pendingStreams.
+type StreamCallTimer struct {
+	heap CallTimerHeap
+}
+
+func (st *StreamCallTimer) Init() {
+	st.heap.Init()
+}
+
+func (st *StreamCallTimer) Add(streamId uint64, timeout time.Duration) {
+	st.heap.AddTimer(streamId, timeout)
+}
+
+func (st *StreamCallTimer) Touch(streamId uint64, timeout time.Duration) {
+	st.heap.Cancel(streamId)
+	st.heap.AddTimer(streamId, timeout)
+}
+
+func (st *StreamCallTimer) Remove(streamId uint64) {
+	st.heap.Cancel(streamId)
+}
+
+func (st *StreamCallTimer) PopTimeout() uint64 {
+	return st.heap.PopTimeout()
+}
+
+func (st *StreamCallTimer) DrainAll() []uint64 {
+	var ids []uint64
+	for {
+		id := st.heap.PopFirst()
+		if id == 0 {
+			break
+		}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// RunStreamTimeoutWatcher polls stream idle timers and invokes onTimeout for expired stream IDs.
+func RunStreamTimeoutWatcher(st *StreamCallTimer, interval time.Duration, maxBatch int, onTimeout func(streamId uint64)) {
+	for {
+		time.Sleep(interval)
+		for i := 0; i < maxBatch; i++ {
+			streamId := st.PopTimeout()
+			if streamId == 0 {
+				break
+			}
+			onTimeout(streamId)
+		}
+	}
+}

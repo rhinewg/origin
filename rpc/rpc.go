@@ -16,6 +16,13 @@ type RpcRequest struct {
 	requestHandle RequestHandler
 	callback *reflect.Value
 	rpcProcessor IRpcProcessor
+
+	streamId      uint64
+	callerStream  *StreamCall
+	callerHandler IRpcHandler
+	isStreamOpen  bool
+	streamWriter  streamWriter
+	connTag       string
 }
 
 type RpcResponse struct {
@@ -43,12 +50,18 @@ type IRpcRequestData interface {
 	GetInParam() []byte
 	IsNoReply() bool
 	GetRpcMethodId() uint32
+	GetFrameType() RpcFrameType
+	GetStreamId() uint64
 }
 
 type IRpcResponseData interface {
 	GetSeq() uint64
 	GetErr() *RpcError
 	GetReply() []byte
+	GetFrameType() RpcFrameType
+	GetStreamId() uint64
+	GetChunkIndex() uint32
+	GetFinal() bool
 }
 
 type RpcHandleFinder interface {
@@ -80,13 +93,19 @@ func (rc *RpcCancel) CancelRpc(){
 	rc.Cli.RemovePending(rc.CallSeq)
 }
 
-func (slf *RpcRequest) Clear() *RpcRequest{
+func (slf *RpcRequest) Clear() *RpcRequest {
 	slf.RpcRequestData = nil
 	slf.localReply = nil
 	slf.inParam = nil
 	slf.requestHandle = nil
 	slf.callback = nil
 	slf.rpcProcessor = nil
+	slf.streamId = 0
+	slf.callerStream = nil
+	slf.callerHandler = nil
+	slf.isStreamOpen = false
+	slf.streamWriter = nil
+	slf.connTag = ""
 	return slf
 }
 

@@ -54,7 +54,10 @@ func (ns *NatsServer) Start() error {
 
 	//开始订阅
 	_, err = ns.natsConn.QueueSubscribe(ns.nodeSubTopic, "os", func(msg *nats.Msg) {
-		ns.processRpcRequest(msg.Data, msg.Header.Get("fnode"), ns.WriteResponse)
+		fnode := msg.Header.Get("fnode")
+		ns.processRpcRequest(msg.Data, fnode, ns.WriteResponse, func(packet []byte) error {
+			return ns.natsConn.PublishMsg(&nats.Msg{Subject: "oc." + fnode, Data: packet})
+		})
 	})
 
 	return err

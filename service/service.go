@@ -221,6 +221,26 @@ func (s *Service) run() {
 					analyzer = nil
 				}
 				event.DeleteEvent(cEvent)
+			case event.ServiceRpcStreamFrameEvent:
+				cEvent, ok := ev.(*event.Event)
+				if !ok {
+					log.Error("Type event conversion error")
+					break
+				}
+				streamFrame, ok := cEvent.Data.(*rpc.StreamFrame)
+				if !ok {
+					log.Error("Type *rpc.StreamFrame conversion error")
+					break
+				}
+				if s.profiler != nil {
+					analyzer = s.profiler.Push("[Stream]" + streamFrame.StreamCall.ServiceMethod)
+				}
+				s.GetRpcHandler().HandlerRpcStreamFrameCB(streamFrame)
+				if analyzer != nil {
+					analyzer.Pop()
+					analyzer = nil
+				}
+				event.DeleteEvent(cEvent)
 			default:
 				if s.profiler != nil {
 					analyzer = s.profiler.Push("[SEvent]" + strconv.Itoa(int(ev.GetEventType())))
@@ -401,6 +421,26 @@ func (s *Service) PushRpcResponse(call *rpc.Call) error {
 	ev.Data = call
 
 	return s.pushEvent(ev)
+}
+
+func (s *Service) PushStreamFrame(frame *rpc.StreamFrame) error {
+	ev := event.NewEvent()
+	ev.Type = event.ServiceRpcStreamFrameEvent
+	ev.Data = frame
+	return s.pushEvent(ev)
+}
+
+func (s *Service) TryPushStreamFrame(frame *rpc.StreamFrame) error {
+	ev := event.NewEvent()
+	ev.Type = event.ServiceRpcStreamFrameEvent
+	ev.Data = frame
+	select {
+	case s.chanEvent <- ev:
+		return nil
+	default:
+		event.DeleteEvent(ev)
+		return rpc.ErrStreamBackpressure
+	}
 }
 
 func (s *Service) PushEvent(ev event.IEvent) error {

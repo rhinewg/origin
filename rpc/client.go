@@ -2,7 +2,6 @@ package rpc
 
 import (
 	"errors"
-	"fmt"
 	"github.com/duanhf2012/origin/v2/log"
 	"github.com/duanhf2012/origin/v2/network"
 	"reflect"
@@ -66,76 +65,7 @@ func (client *Client) GetClientId() uint32 {
 	return client.clientId
 }
 
-func (client *Client) processRpcResponse(responseData []byte) error {
-	bCompress := (responseData[0] >> 7) > 0
-	processor := GetProcessor(responseData[0] & 0x7f)
-	if processor == nil {
-		//rc.conn.ReleaseReadMsg(responseData)
-		err := errors.New(fmt.Sprintf("cannot find process %d", responseData[0]&0x7f))
-		log.Error(err.Error())
-		return err
-	}
-
-	//1.解析head
-	response := RpcResponse{}
-	response.RpcResponseData = processor.MakeRpcResponse(0, "", nil)
-
-	//解压缩
-	byteData := responseData[1:]
-	var compressBuff []byte
-
-	if bCompress == true {
-		var unCompressErr error
-		compressBuff, unCompressErr = compressor.UncompressBlock(byteData)
-		if unCompressErr != nil {
-			//rc.conn.ReleaseReadMsg(responseData)
-			err := fmt.Errorf("uncompressBlock failed,err :%s", unCompressErr.Error())
-			return err
-		}
-
-		byteData = compressBuff
-	}
-
-	err := processor.Unmarshal(byteData, response.RpcResponseData)
-	if cap(compressBuff) > 0 {
-		compressor.UnCompressBufferCollection(compressBuff)
-	}
-
-	//rc.conn.ReleaseReadMsg(bytes)
-	if err != nil {
-		processor.ReleaseRpcResponse(response.RpcResponseData)
-		log.Error("rpcClient Unmarshal head error", log.ErrorField("error", err))
-		return nil
-	}
-
-	v := client.RemovePending(response.RpcResponseData.GetSeq())
-	if v == nil {
-		log.Error("rpcClient cannot find seq", log.Uint64("seq", response.RpcResponseData.GetSeq()))
-	} else {
-		v.Err = nil
-		if len(response.RpcResponseData.GetReply()) > 0 {
-			err = processor.Unmarshal(response.RpcResponseData.GetReply(), v.Reply)
-			if err != nil {
-				log.Error("rpcClient Unmarshal body failed", log.ErrorField("error", err))
-				v.Err = err
-			}
-		}
-
-		if response.RpcResponseData.GetErr() != nil {
-			v.Err = response.RpcResponseData.GetErr()
-		}
-
-		if v.callback != nil && v.callback.IsValid() {
-			v.rpcHandler.PushRpcResponse(v)
-		} else {
-			v.done <- v
-		}
-	}
-
-	processor.ReleaseRpcResponse(response.RpcResponseData)
-
-	return nil
-}
+// processRpcResponse is implemented in stream_client.go (unary + stream frames).
 
 //func (rc *Client) Go(timeout time.Duration,rpcHandler IRpcHandler,noReply bool, serviceMethod string, args interface{}, reply interface{}) *Call {
 //	_, processor := GetProcessorType(args)

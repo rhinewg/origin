@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/duanhf2012/origin/v2/event"
@@ -45,6 +46,7 @@ type RpcMethodInfo struct {
 	inParam          interface{}
 	outParamValue    reflect.Value
 	hasResponder     bool
+	isStream         bool
 	rpcProcessorType RpcProcessorType
 }
 
@@ -53,6 +55,7 @@ type RawRpcCallBack func(rawData []byte)
 type IRpcHandlerChannel interface {
 	PushRpcResponse(call *Call) error
 	PushRpcRequest(rpcRequest *RpcRequest) error
+	PushStreamFrame(frame *StreamFrame) error
 }
 
 type RpcHandler struct {
@@ -114,6 +117,15 @@ type IRpcHandler interface {
 	CastGo(serviceMethod string, args interface{}) error
 	UnmarshalInParam(rpcProcessor IRpcProcessor, serviceMethod string, rawRpcMethodId uint32, inParam []byte) (interface{}, error)
 	GetRpcServer() FuncRpcServer
+
+	AsyncStreamCall(serviceMethod string, args interface{}, callback interface{}) (CancelStream, error)
+	AsyncStreamCallWithTimeout(timeout time.Duration, serviceMethod string, args interface{}, callback interface{}) (CancelStream, error)
+	AsyncStreamCallNode(nodeId string, serviceMethod string, args interface{}, callback interface{}) (CancelStream, error)
+	StreamCall(ctx context.Context, serviceMethod string, args interface{}, chunkPtr interface{}) (<-chan StreamResult, error)
+	StreamCallWithTimeout(timeout time.Duration, serviceMethod string, args interface{}, chunkPtr interface{}) (<-chan StreamResult, CancelStream, error)
+	StreamCallNode(ctx context.Context, nodeId string, serviceMethod string, args interface{}, chunkPtr interface{}) (<-chan StreamResult, error)
+	HandlerRpcStreamFrameCB(frame *StreamFrame)
+	PushStreamFrame(frame *StreamFrame) error
 }
 
 func reqHandlerNull(Returns interface{}, Err RpcError) {
@@ -171,20 +183,27 @@ func (handler *RpcHandler) suitableMethods(method reflect.Method) error {
 
 	//1.判断第一个参数
 	var parIdx = 1
-	if typ.In(parIdx).String() == "rpc.RequestHandler" {
+	if typ.In(parIdx).Implements(reflect.TypeOf((*StreamResponder)(nil)).Elem()) {
+		rpcMethodInfo.isStream = true
+		parIdx++
+	} else if typ.In(parIdx).String() == "rpc.RequestHandler" {
 		parIdx += 1
 		rpcMethodInfo.hasResponder = true
 	}
 
-	if rpcMethodInfo.hasResponder && typ.NumOut() > 0  {
+	if rpcMethodInfo.isStream {
+		if typ.NumIn() != 3 || typ.NumOut() != 1 || typ.Out(0).String() != "error" {
+			return fmt.Errorf("%s stream rpc must be (rpc.StreamResponder, *Req) error", method.Name)
+		}
+	} else if rpcMethodInfo.hasResponder && typ.NumOut() > 0 {
 		return fmt.Errorf("%s should not have return parameters", method.Name)
 	}
 
-	if !rpcMethodInfo.hasResponder && typ.NumOut() != 1  {
+	if !rpcMethodInfo.hasResponder && !rpcMethodInfo.isStream && typ.NumOut() != 1  {
 		return fmt.Errorf("%s The number of returned arguments must be 1", method.Name)
 	}
 
-	if !rpcMethodInfo.hasResponder && typ.Out(0).String() != "error" {
+	if !rpcMethodInfo.hasResponder && !rpcMethodInfo.isStream && typ.Out(0).String() != "error" {
 		return fmt.Errorf("%s The return parameter must be of type error", method.Name)
 	}
 
@@ -200,7 +219,7 @@ func (handler *RpcHandler) suitableMethods(method reflect.Method) error {
 	rpcMethodInfo.rpcProcessorType = pt
 
 	parIdx++
-	if parIdx < typ.NumIn() {
+	if !rpcMethodInfo.isStream && parIdx < typ.NumIn() {
 		rpcMethodInfo.outParamValue = reflect.New(typ.In(parIdx).Elem())
 	}
 
@@ -278,6 +297,11 @@ func (handler *RpcHandler) HandlerRpcRequest(request *RpcRequest) {
 		if request.requestHandle != nil {
 			request.requestHandle(nil, RpcError(err))
 		}
+		return
+	}
+
+	if v.isStream {
+		handler.handleStreamRpcOpen(v, request)
 		return
 	}
 

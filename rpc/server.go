@@ -32,6 +32,8 @@ type IServer interface {
 	selfNodeRpcHandlerGo(timeout time.Duration, processor IRpcProcessor, client *Client, noReply bool, handlerName string, rpcMethodId uint32, serviceMethod string, args interface{}, reply interface{}, rawArgs []byte) *Call
 	myselfRpcHandlerGo(client *Client, handlerName string, serviceMethod string, args interface{}, callBack reflect.Value, reply interface{}) error
 	selfNodeRpcHandlerAsyncGo(timeout time.Duration, client *Client, callerRpcHandler IRpcHandler, noReply bool, handlerName string, serviceMethod string, args interface{}, reply interface{}, callback reflect.Value) (CancelRpc, error)
+	selfNodeRpcHandlerStreamAsyncGo(timeout time.Duration, client *Client, callerRpcHandler IRpcHandler, handlerName string, serviceMethod string, args interface{}, callback reflect.Value) (CancelStream, error)
+	selfNodeRpcHandlerStreamOpen(client *Client, callerRpcHandler IRpcHandler, handlerName string, serviceMethod string, args interface{}, sc *StreamCall) (CancelStream, error)
 }
 
 type writeResponse func(processor IRpcProcessor, connTag string, serviceMethod string, seq uint64, reply interface{}, rpcError RpcError)
@@ -174,7 +176,9 @@ func (agent *RpcAgent) Run() {
 			break
 		}
 
-		err = agent.rpcServer.processRpcRequest(data, "", agent.WriteResponse)
+		err = agent.rpcServer.processRpcRequest(data, "", agent.WriteResponse, func(packet []byte) error {
+			return agent.conn.WriteMsg(packet)
+		})
 		if err != nil {
 			//will close conn
 			agent.conn.ReleaseReadMsg(data)

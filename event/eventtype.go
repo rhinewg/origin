@@ -6,6 +6,7 @@ type EventType int
 const (
 	ServiceRpcRequestEvent  EventType = -1
 	ServiceRpcResponseEvent EventType = -2
+	ServiceRpcStreamFrameEvent EventType = -15
 
 	Sys_Event_Tcp             EventType = -3
 	Sys_Event_Http_Event      EventType = -4

@@ -2,16 +2,33 @@ syntax = "proto3";
 package rpc;
 option go_package = ".;rpc";
 
-message PBRpcRequestData{
+enum RpcFrameType {
+  FRAME_UNARY_REQUEST  = 0;
+  FRAME_UNARY_RESPONSE = 1;
+  FRAME_STREAM_OPEN    = 2;
+  FRAME_STREAM_CHUNK   = 3;
+  FRAME_STREAM_CLOSE   = 4;
+  FRAME_STREAM_CANCEL  = 5;
+  FRAME_STREAM_ERROR   = 6;
+  FRAME_STREAM_ACK     = 7;
+}
+
+message PBRpcRequestData {
   uint64 Seq            = 1;
   uint32 RpcMethodId    = 2;
   string ServiceMethod  = 3;
   bool   NoReply        = 4;
   bytes  InParam        = 5;
+  RpcFrameType FrameType = 6;
+  uint64 StreamId       = 7;
 }
 
-message PBRpcResponseData{
-  uint64 Seq = 1;
-  string Error = 2;
-  bytes Reply = 3;
+message PBRpcResponseData {
+  uint64 Seq         = 1;
+  string Error       = 2;
+  bytes  Reply       = 3;
+  RpcFrameType FrameType = 4;
+  uint64 StreamId    = 5;
+  uint32 ChunkIndex  = 6;
+  bool   Final       = 7;
 }

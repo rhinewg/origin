@@ -1,6 +1,7 @@
 package rpc
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"github.com/duanhf2012/origin/v2/log"
@@ -20,6 +21,11 @@ type BaseServer struct {
 func (server *BaseServer) initBaseServer(compressBytesLen int, rpcHandleFinder RpcHandleFinder) {
 	server.compressBytesLen = compressBytesLen
 	server.rpcHandleFinder = rpcHandleFinder
+}
+
+// InitBaseServer configures local RPC dispatch (LClient / same-node stream path).
+func (server *BaseServer) InitBaseServer(compressBytesLen int, rpcHandleFinder RpcHandleFinder) {
+	server.initBaseServer(compressBytesLen, rpcHandleFinder)
 }
 
 func (server *BaseServer) myselfRpcHandlerGo(client *Client, handlerName string, serviceMethod string, args interface{}, callBack reflect.Value, reply interface{}) error {
@@ -194,7 +200,63 @@ func (server *BaseServer) selfNodeRpcHandlerAsyncGo(timeout time.Duration, clien
 	return cancelRpc, nil
 }
 
-func (server *BaseServer) processRpcRequest(data []byte, connTag string, wrResponse writeResponse) error {
+func (server *BaseServer) selfNodeRpcHandlerStreamAsyncGo(timeout time.Duration, client *Client, callerRpcHandler IRpcHandler, handlerName string, serviceMethod string, args interface{}, callback reflect.Value) (CancelStream, error) {
+	sc := client.newStreamCall(timeout, callerRpcHandler, serviceMethod)
+	sc.callback = &callback
+	sc.chunkType = callback.Type().In(0)
+	return server.selfNodeRpcHandlerStreamOpen(client, callerRpcHandler, handlerName, serviceMethod, args, sc)
+}
+
+func (server *BaseServer) selfNodeRpcHandlerStreamOpen(client *Client, callerRpcHandler IRpcHandler, handlerName string, serviceMethod string, args interface{}, sc *StreamCall) (CancelStream, error) {
+	rpcHandler := server.rpcHandleFinder.FindRpcHandler(handlerName)
+	if rpcHandler == nil {
+		err := errors.New("service method " + serviceMethod + " not config")
+		abortStreamCall(client, sc, err)
+		return emptyCancelStream, err
+	}
+
+	_, processor := GetProcessorType(args)
+	iParam, err := processor.Clone(args)
+	if err != nil {
+		abortStreamCall(client, sc, err)
+		return emptyCancelStream, err
+	}
+
+	req := MakeRpcRequest(processor, 0, 0, serviceMethod, true, nil)
+	req.inParam = iParam
+	req.streamId = sc.StreamId
+	req.callerStream = sc
+	req.callerHandler = callerRpcHandler
+	req.isStreamOpen = true
+
+	if err = rpcHandler.PushRpcRequest(req); err != nil {
+		abortStreamCall(client, sc, err)
+		return emptyCancelStream, err
+	}
+
+	streamId := sc.StreamId
+	cancel := CancelStream(func() {
+		cancelStreamSession(streamId, client, context.Canceled)
+	})
+	return cancel, nil
+}
+
+func writeStreamErrorPacket(processor IRpcProcessor, compressLen int, streamId uint64, rpcErr RpcError, writePacket func([]byte) error) {
+	if writePacket == nil {
+		return
+	}
+	packet := marshalStreamResponsePacket(processor, compressLen, streamId, RpcFrameType_FRAME_STREAM_ERROR, 0, true, nil, rpcErr)
+	if len(packet) == 0 {
+		return
+	}
+	_ = writePacket(packet)
+}
+
+func isInboundStreamFrame(frameType RpcFrameType) bool {
+	return frameType >= RpcFrameType_FRAME_STREAM_OPEN && frameType <= RpcFrameType_FRAME_STREAM_ERROR
+}
+
+func (server *BaseServer) processRpcRequest(data []byte, connTag string, wrResponse writeResponse, writePacket func([]byte) error) error {
 	bCompress := (data[0] >> 7) > 0
 	processor := GetProcessor(data[0] & 0x7f)
 	if processor == nil {
@@ -233,6 +295,51 @@ func (server *BaseServer) processRpcRequest(data []byte, connTag string, wrRespo
 		return err
 	}
 
+	frameType := req.RpcRequestData.GetFrameType()
+	if frameType == RpcFrameType_FRAME_STREAM_CANCEL {
+		cancelStreamSession(req.RpcRequestData.GetStreamId(), nil, context.Canceled)
+		ReleaseRpcRequest(req)
+		return nil
+	}
+
+	if frameType == RpcFrameType_FRAME_STREAM_ACK {
+		globalStreamRegistry.releaseServerSendSlot(req.RpcRequestData.GetStreamId())
+		ReleaseRpcRequest(req)
+		return nil
+	}
+
+	streamId := req.RpcRequestData.GetStreamId()
+	if isInboundStreamFrame(frameType) && frameType != RpcFrameType_FRAME_STREAM_OPEN && frameType != RpcFrameType_FRAME_STREAM_ACK {
+		sess := globalStreamRegistry.get(streamId)
+		if sess == nil || sess.cancel == nil {
+			writeStreamErrorPacket(processor, server.compressBytesLen, streamId, ConvertError(ErrStreamUnsupported), writePacket)
+			ReleaseRpcRequest(req)
+			return nil
+		}
+	}
+
+	isStreamOpen := req.isStreamOpen || frameType == RpcFrameType_FRAME_STREAM_OPEN
+	if isStreamOpen {
+		req.isStreamOpen = true
+		if req.streamId == 0 {
+			req.streamId = streamId
+		}
+		req.connTag = connTag
+		if writePacket != nil {
+			compressLen := server.compressBytesLen
+			req.streamWriter = func(proc IRpcProcessor, sid uint64, ft RpcFrameType, chunkIndex uint32, final bool, payload []byte, rpcErr RpcError) error {
+				packet := marshalStreamResponsePacket(proc, compressLen, sid, ft, chunkIndex, final, payload, rpcErr)
+				if len(packet) == 0 {
+					return errors.New("marshal stream response failed")
+				}
+				if err := writePacket(packet); err != nil {
+					return err
+				}
+				return nil
+			}
+		}
+	}
+
 	//交给程序处理
 	serviceMethod := strings.Split(req.RpcRequestData.GetServiceMethod(), ".")
 	if len(serviceMethod) < 1 {
@@ -248,7 +355,9 @@ func (server *BaseServer) processRpcRequest(data []byte, connTag string, wrRespo
 	rpcHandler := server.rpcHandleFinder.FindRpcHandler(serviceMethod[0])
 	if rpcHandler == nil {
 		rpcError := RpcError(fmt.Sprintf("service method %s not config!", req.RpcRequestData.GetServiceMethod()))
-		if req.RpcRequestData.IsNoReply() == false {
+		if isStreamOpen && writePacket != nil {
+			writeStreamErrorPacket(processor, server.compressBytesLen, req.streamId, rpcError, writePacket)
+		} else if req.RpcRequestData.IsNoReply() == false {
 			wrResponse(processor, connTag, req.RpcRequestData.GetServiceMethod(), req.RpcRequestData.GetSeq(), nil, rpcError)
 		}
 		log.Error("serviceMethod not config", log.String("serviceMethod", req.RpcRequestData.GetServiceMethod()))
@@ -256,7 +365,7 @@ func (server *BaseServer) processRpcRequest(data []byte, connTag string, wrRespo
 		return nil
 	}
 
-	if req.RpcRequestData.IsNoReply() == false {
+	if req.RpcRequestData.IsNoReply() == false && !isStreamOpen {
 		req.requestHandle = func(Returns interface{}, Err RpcError) {
 			wrResponse(processor, connTag, req.RpcRequestData.GetServiceMethod(), req.RpcRequestData.GetSeq(), Returns, Err)
 			ReleaseRpcRequest(req)
